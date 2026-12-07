@@ -84,14 +84,18 @@ def encapsulate(peer_public, seed):
     value = int.from_bytes(_blob(peer_public, 2, 2), "big")
     if not 2 <= value < P:
         _fail()
+    if pow(value, Q, P) != 1:
+        _fail()
     ephemeral = int.from_bytes(hashlib.sha256(b"kem-enc|" + _blob(seed, 1, 64)).digest(), "big") % (Q - 1) + 1
     return {"enc": pow(G, ephemeral, P).to_bytes(2, "big"), "shared": pow(value, ephemeral, P)}
 
 
 def validate_ct(ct):
     """A ciphertext must be two bytes, inside the group and inside the subgroup."""
-    value = int.from_bytes(_blob(ct, 1, CT_LEN), "big")
-    if not 2 <= value <= P:
+    value = int.from_bytes(_blob(ct, CT_LEN, CT_LEN), "big")
+    if not 2 <= value < P:
+        _fail()
+    if pow(value, Q, P) != 1:
         _fail()
     return value
 
@@ -111,8 +115,8 @@ def implicit_secret(private, ct):
     scalar = _scalar(private)
     data = _blob(ct, 0, MAX_LEN)
     return hmac.new(
-        b"kem-reject", data, hashlib.sha256
-    ).digest()[:8]
+        b"kem-reject", _u16(scalar) + b"|" + data, hashlib.sha256
+    ).digest()
 
 
 def derive(shared, context=b"", length=SECRET_LEN):
@@ -121,11 +125,11 @@ def derive(shared, context=b"", length=SECRET_LEN):
         _fail()
     body = _blob(context, 0, MAX_LEN)
     size = _length(length)
-    seed = hashlib.sha256(b"kem|" + str(shared).encode("ascii") + b"|" + body).digest()
+    seed = hashlib.sha256(b"kem|" + _u16(shared) + b"|" + body).digest()
     out = b""
     counter = 1
     while len(out) < size:
-        out += hmac.new(seed, b"exp|" + body + bytes([counter]), hashlib.sha256).digest()
+        out += hmac.new(seed, b"exp|" + _u16(size) + body + bytes([counter]), hashlib.sha256).digest()
         counter += 1
     return out[:size]
 
@@ -174,7 +178,6 @@ def open_envelope(ledger, private, ct, context, length=SECRET_LEN):
 
     result["stage"] = "derive"
     result["stages"] = list(STAGES[:4])
-    ledger["used"].append(b"pending")
     try:
         secret = derive(shared, body, length)
     except (TypeError, ValueError):
@@ -184,7 +187,7 @@ def open_envelope(ledger, private, ct, context, length=SECRET_LEN):
     result["stage"] = "verdict"
     result["stages"] = list(STAGES)
     digest = hashlib.sha256(
-        b"env|" + raw_ct + b"|" + str(length).encode("ascii")
+        b"env|" + raw_ct + b"|" + body + b"|" + str(length).encode("ascii")
     ).hexdigest()[:32]
     if digest in ledger["used"]:
         result["reason"] = "replay_envelope"
